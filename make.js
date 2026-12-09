@@ -8,9 +8,11 @@ const ROOT = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'u
      위치는 묻지도 않으며, 사진 고르기에서 「사진 찍기」를 누르면 앱이 꺼진다. 소개 글에 적은 권한이 앱에서는 안 되는 꼴이었다. */
 const PERM_KEY = { camera: 'NSCameraUsageDescription', location: 'NSLocationWhenInUseUsageDescription', mic: 'NSMicrophoneUsageDescription', speech: 'NSSpeechRecognitionUsageDescription' };
 const PERM_USE = {
-  camera: /getUserMedia\s*\(|type=["']file["'][^>]*accept=["'][^"']*image/,
+  /* ★2026-12-10 — 「getUserMedia( 가 있으면 카메라」였다 → 마이크만 쓰는 ROI 회의록이 카메라 안내 글을 요구받았다.
+     넘기는 값에 video/audio 가 켜져(true·{…}) 있는지로 가른다. 기존 여섯 앱 라이브 화면으로 옛·새 판정이 같은 것을 쟀다(12-10). */
+  camera: /getUserMedia\s*\(\s*\{[\s\S]{0,300}?\bvideo\s*:\s*(true|\{)|type=["']file["'][^>]*accept=["'][^"']*image/,
   location: /geolocation\.(getCurrentPosition|watchPosition)\s*\(/,
-  mic: /SpeechRecognition|getUserMedia\s*\(\s*\{[^}]*audio\s*:\s*true/,
+  mic: /SpeechRecognition|getUserMedia\s*\(\s*\{[\s\S]{0,300}?\baudio\s*:\s*(true|\{)/,
   speech: /SpeechRecognition/,
 };
 for (const a of A) {
