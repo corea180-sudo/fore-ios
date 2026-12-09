@@ -1,0 +1,54 @@
+# TestFlight 내부 그룹·테스터 지정 — 애플 로그인 없이 App Store Connect API 키(ios.yml 과 같은 비밀값)로 한다.
+# 2026-12-10 사장님 「ㄱㄱ」 — 아이폰 알림 로그인이 애플에는 없어(QR 창이 서버 PC 윈도우에 뜬다) 키로 처리한다.
+# 손으로 돌린다: Actions → TestFlight 그룹 → Run workflow → 번들 ID · 그룹 이름 · 테스터 이메일
+name: TestFlight 그룹
+on:
+  workflow_dispatch:
+    inputs:
+      bundle: { description: '번들 ID (예 kr.ai.techlab.roi)', required: true }
+      group:  { description: '내부 그룹 이름', required: true }
+      email:  { description: '테스터 이메일(App Store Connect 사용자)', required: true }
+jobs:
+  group:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install -q pyjwt cryptography requests
+      - name: 그룹 만들고 테스터 넣기
+        env:
+          P8: ${{ secrets.ASC_KEY_P8 }}
+          KID: ${{ secrets.ASC_KEY_ID }}
+          ISS: ${{ secrets.ASC_ISSUER_ID }}
+          BUNDLE: ${{ inputs.bundle }}
+          GROUP: ${{ inputs.group }}
+          EMAIL: ${{ inputs.email }}
+        shell: python
+        run: |
+          import os, time, jwt, requests, sys
+          tok = jwt.encode({'iss': os.environ['ISS'], 'iat': int(time.time()), 'exp': int(time.time()) + 900, 'aud': 'appstoreconnect-v1'},
+                           os.environ['P8'], algorithm='ES256', headers={'kid': os.environ['KID'], 'typ': 'JWT'})
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}; A = 'https://api.appstoreconnect.apple.com/v1'
+          def get(p, **q):
+              r = requests.get(A + p, headers=H, params=q); r.raise_for_status(); return r.json()
+          def post(p, body):
+              r = requests.post(A + p, headers=H, json=body)
+              if r.status_code >= 300: print('★', p, r.status_code, r.text[:600]); sys.exit(1)
+              return r.json() if r.text else {}
+          apps = get('/apps', **{'filter[bundleId]': os.environ['BUNDLE']})['data']
+          if not apps: print('★앱 없음', os.environ['BUNDLE']); sys.exit(1)
+          app = apps[0]['id']; print('앱', app, apps[0]['attributes']['name'])
+          gs = [g for g in get('/apps/%s/betaGroups' % app, limit=200)['data'] if g['attributes']['name'] == os.environ['GROUP']]
+          if gs: gid = gs[0]['id']; print('그룹 있음', gid)
+          else:
+              gid = post('/betaGroups', {'data': {'type': 'betaGroups', 'attributes': {'name': os.environ['GROUP'], 'isInternalGroup': True, 'hasAccessToAllBuilds': True},
+                         'relationships': {'app': {'data': {'type': 'apps', 'id': app}}}}})['data']['id']; print('그룹 만듦', gid)
+          have = [t for t in get('/betaGroups/%s/betaTesters' % gid, limit=200)['data'] if (t['attributes'].get('email') or '').lower() == os.environ['EMAIL'].lower()]
+          if have: print('테스터 이미 있음', have[0]['id'])
+          else:
+              u = get('/users', **{'filter[username]': os.environ['EMAIL']})['data']
+              fn = (u[0]['attributes'].get('firstName') if u else '') or 'ROI'; ln = (u[0]['attributes'].get('lastName') if u else '') or 'Tester'
+              t = post('/betaTesters', {'data': {'type': 'betaTesters', 'attributes': {'email': os.environ['EMAIL'], 'firstName': fn, 'lastName': ln},
+                       'relationships': {'betaGroups': {'data': [{'type': 'betaGroups', 'id': gid}]}}}})
+              print('테스터 넣음', t.get('data', {}).get('id'))
+          for b in get('/builds', **{'filter[app]': app, 'sort': '-uploadedDate', 'limit': 3})['data']:
+              a = b['attributes']; print('빌드', a.get('version'), a.get('processingState'), a.get('uploadedDate'))
+          print('끝 — 그룹', os.environ['GROUP'], '· 테스터', os.environ['EMAIL'])
