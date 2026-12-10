@@ -1,0 +1,96 @@
+# TestFlight 공개 링크 — 외부 그룹 · 공개 링크 · 빌드 붙이기 · 베타 심사 제출 · 애플 로그인 없이 API 키(ios.yml 과 같은 비밀값)로 한다.
+# 2026-12-10 사장님 「링크를 누르면 되게끔 · 장비 이력 사이트에서 구글·애플 양쪽으로」 · 「서버컴 꼭 내가 해야해?」 → 키로 처리.
+# 심사용 계정은 비밀값 둘(사장님이 넣는다): ROI_REVIEW_ID · ROI_REVIEW_PW — 이 작업은 값을 출력하지 않는다.
+# 손으로 돌린다: Actions → TestFlight 공개 링크 → Run workflow. 다시 돌려도 있는 것은 그대로 두고 빠진 것만 채운다.
+name: TestFlight 공개 링크
+on:
+  workflow_dispatch:
+    inputs:
+      bundle:  { description: '번들 ID', required: true, default: 'kr.ai.techlab.roi' }
+      group:   { description: '외부 그룹 이름', required: true, default: '로이 직원' }
+      desc:    { description: '앱 설명(테스터에게 보임)', required: true, default: '로이인더스 회의 녹음을 회의록·주간 업무 보고로 정리하는 사내 앱입니다.' }
+      whatsnew: { description: '이번 빌드에서 시험할 것', required: true, default: '회의 녹음 · 실시간 받아쓰기 · 회의록 정리 · 목소리 학습' }
+      notes:   { description: '심사 메모', required: true, default: '로이인더스 직원 전용 앱입니다. 심사용 계정으로 로그인한 뒤 회의 탭에서 녹음을 시작하면 받아쓰기가 표시됩니다.' }
+      first:   { description: '연락 담당 이름', required: true, default: '진욱' }
+      last:    { description: '연락 담당 성', required: true, default: '최' }
+      phone:   { description: '연락 전화', required: true, default: '+82 1844-0754' }
+      email:   { description: '연락 메일', required: true, default: 'korea180@naver.com' }
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install -q pyjwt cryptography requests
+      - name: 공개 링크 만들고 심사 제출
+        env:
+          P8: ${{ secrets.ASC_KEY_P8 }}
+          KID: ${{ secrets.ASC_KEY_ID }}
+          ISS: ${{ secrets.ASC_ISSUER_ID }}
+          RID: ${{ secrets.ROI_REVIEW_ID }}
+          RPW: ${{ secrets.ROI_REVIEW_PW }}
+          BUNDLE: ${{ inputs.bundle }}
+          GROUP: ${{ inputs.group }}
+          DESC: ${{ inputs.desc }}
+          NEW: ${{ inputs.whatsnew }}
+          NOTES: ${{ inputs.notes }}
+          FIRST: ${{ inputs.first }}
+          LAST: ${{ inputs.last }}
+          PHONE: ${{ inputs.phone }}
+          EMAIL: ${{ inputs.email }}
+        shell: python
+        run: |
+          import os, time, jwt, requests, sys
+          E = os.environ
+          if not E.get('RID') or not E.get('RPW'): print('★심사용 계정 비밀값(ROI_REVIEW_ID · ROI_REVIEW_PW)이 없다 — 먼저 넣는다'); sys.exit(1)
+          tok = jwt.encode({'iss': E['ISS'], 'iat': int(time.time()), 'exp': int(time.time()) + 1100, 'aud': 'appstoreconnect-v1'},
+                           E['P8'], algorithm='ES256', headers={'kid': E['KID'], 'typ': 'JWT'})
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}; A = 'https://api.appstoreconnect.apple.com/v1'
+          def req(m, p, body=None, **q):
+              r = requests.request(m, A + p, headers=H, json=body, params=q)
+              if r.status_code >= 300: print('★', m, p, r.status_code, r.text[:700]); sys.exit(1)
+              return r.json() if r.text else {}
+          get = lambda p, **q: req('GET', p, **q)
+          apps = get('/apps', **{'filter[bundleId]': E['BUNDLE']})['data']
+          if not apps: print('★앱 없음', E['BUNDLE']); sys.exit(1)
+          app = apps[0]['id']; print('앱', app, apps[0]['attributes']['name'])
+          # ① 테스터에게 보이는 앱 정보(한국어)
+          locs = get('/apps/%s/betaAppLocalizations' % app)['data']
+          ko = [l for l in locs if l['attributes']['locale'] == 'ko']
+          at = {'description': E['DESC'], 'feedbackEmail': E['EMAIL']}
+          if ko: req('PATCH', '/betaAppLocalizations/' + ko[0]['id'], {'data': {'type': 'betaAppLocalizations', 'id': ko[0]['id'], 'attributes': at}})
+          else: req('POST', '/betaAppLocalizations', {'data': {'type': 'betaAppLocalizations', 'attributes': dict(at, locale='ko'), 'relationships': {'app': {'data': {'type': 'apps', 'id': app}}}}})
+          print('앱 정보 OK')
+          # ② 심사 정보(연락처 · 심사용 계정 · 메모) — 계정 값은 출력하지 않는다
+          d = get('/apps/%s/betaAppReviewDetail' % app)['data']
+          req('PATCH', '/betaAppReviewDetails/' + d['id'], {'data': {'type': 'betaAppReviewDetails', 'id': d['id'], 'attributes': {
+              'contactFirstName': E['FIRST'], 'contactLastName': E['LAST'], 'contactPhone': E['PHONE'], 'contactEmail': E['EMAIL'],
+              'demoAccountRequired': True, 'demoAccountName': E['RID'], 'demoAccountPassword': E['RPW'], 'notes': E['NOTES']}}})
+          print('심사 정보 OK')
+          # ③ 최신 빌드 — 암호화 신고(표준 HTTPS 만) · 이번 빌드 안내
+          bs = get('/builds', **{'filter[app]': app, 'sort': '-uploadedDate', 'limit': 1})['data']
+          if not bs: print('★빌드 없음'); sys.exit(1)
+          b = bs[0]; bid = b['id']; ba = b['attributes']; print('빌드', ba.get('version'), ba.get('processingState'))
+          if ba.get('processingState') != 'VALID': print('★빌드가 아직 VALID 가 아니다'); sys.exit(1)
+          if ba.get('usesNonExemptEncryption') is None:
+              req('PATCH', '/builds/' + bid, {'data': {'type': 'builds', 'id': bid, 'attributes': {'usesNonExemptEncryption': False}}}); print('암호화 신고 OK')
+          bl = [l for l in get('/builds/%s/betaBuildLocalizations' % bid)['data'] if l['attributes']['locale'] == 'ko']
+          if bl: req('PATCH', '/betaBuildLocalizations/' + bl[0]['id'], {'data': {'type': 'betaBuildLocalizations', 'id': bl[0]['id'], 'attributes': {'whatsNew': E['NEW']}}})
+          else: req('POST', '/betaBuildLocalizations', {'data': {'type': 'betaBuildLocalizations', 'attributes': {'locale': 'ko', 'whatsNew': E['NEW']}, 'relationships': {'build': {'data': {'type': 'builds', 'id': bid}}}}})
+          print('빌드 안내 OK')
+          # ④ 외부 그룹 · 공개 링크
+          gs = [g for g in get('/apps/%s/betaGroups' % app, limit=200)['data'] if g['attributes']['name'] == E['GROUP']]
+          if gs: g = gs[0]; print('그룹 있음', g['id'])
+          else:
+              g = req('POST', '/betaGroups', {'data': {'type': 'betaGroups', 'attributes': {'name': E['GROUP'], 'publicLinkEnabled': True, 'publicLinkLimitEnabled': False, 'feedbackEnabled': True},
+                      'relationships': {'app': {'data': {'type': 'apps', 'id': app}}}}})['data']; print('그룹 만듦', g['id'])
+          if g['attributes'].get('isInternalGroup'): print('★같은 이름의 내부 그룹이 있다 — 다른 이름으로'); sys.exit(1)
+          if not g['attributes'].get('publicLinkEnabled'):
+              g = req('PATCH', '/betaGroups/' + g['id'], {'data': {'type': 'betaGroups', 'id': g['id'], 'attributes': {'publicLinkEnabled': True, 'publicLinkLimitEnabled': False}}})['data']
+          req('POST', '/betaGroups/%s/relationships/builds' % g['id'], {'data': [{'type': 'builds', 'id': bid}]}); print('빌드 붙임')
+          # ⑤ 베타 심사 제출(이미 냈으면 상태만)
+          sub = get('/builds/%s/betaAppReviewSubmission' % bid).get('data')
+          if sub: print('심사 상태', sub['attributes'].get('betaReviewState'))
+          else:
+              s = req('POST', '/betaAppReviewSubmissions', {'data': {'type': 'betaAppReviewSubmissions', 'relationships': {'build': {'data': {'type': 'builds', 'id': bid}}}}})
+              print('심사 제출', s['data']['attributes'].get('betaReviewState'))
+          g = get('/betaGroups/' + g['id'])['data']
+          print('공개 링크', g['attributes'].get('publicLink') or '(심사 통과 뒤 열린다)')
