@@ -1,12 +1,13 @@
 # 아이폰 앱 빌드·App Store Connect 업로드 — 맥 없이(GitHub 맥 러너)
 # 비밀값(저장소 Settings → Secrets → Actions): ASC_KEY_ID · ASC_ISSUER_ID · ASC_KEY_P8(.p8 파일 내용 그대로)
-# 손으로 돌린다: Actions → ios → Run workflow → 앱(golf·owner·museum·saydo·all) · 빌드 번호
+# 손으로 돌린다: Actions → ios → Run workflow → 앱(golf·owner·museum·saydo·apt·all) · 빌드 번호 · 앱 판
 name: ios
 on:
   workflow_dispatch:
     inputs:
-      app: { description: '앱 (golf · owner · museum · saydo · all)', required: true, default: 'all' }
+      app: { description: '앱 (golf · owner · museum · saydo · apt · all)', required: true, default: 'all' }
       build: { description: '빌드 번호(올릴 때마다 +1)', required: true, default: '1' }
+      version: { description: '앱 판(스토어에 나간 판보다 높게 · 예 1.0.1)', required: true, default: '1.0.1' }
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -14,7 +15,7 @@ jobs:
     steps:
       - id: p
         run: |
-          if [ "${{ inputs.app }}" = all ]; then echo 'apps=["golf","owner","museum","saydo"]' >> "$GITHUB_OUTPUT"; else echo "apps=[\"${{ inputs.app }}\"]" >> "$GITHUB_OUTPUT"; fi
+          if [ "${{ inputs.app }}" = all ]; then echo 'apps=["golf","owner","museum","saydo","apt"]' >> "$GITHUB_OUTPUT"; else echo "apps=[\"${{ inputs.app }}\"]" >> "$GITHUB_OUTPUT"; fi
   build:
     needs: plan
     runs-on: macos-26
@@ -42,8 +43,35 @@ jobs:
         working-directory: apps/${{ matrix.app }}/ios/App
         run: |
           xcodebuild -project App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" CURRENT_PROJECT_VERSION=${{ inputs.build }} \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" CURRENT_PROJECT_VERSION=${{ inputs.build }} MARKETING_VERSION=${{ inputs.version }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+      # ★2026-12-03 — 서명 없이 묶은 앱에는 권한(entitlements)이 없어서, 올리기 단계의 클라우드 서명에도 알림(aps-environment)·애플 로그인 권한이 빠졌다
+      #   (1.0.0 점주·나무 실기기: 「토큰 발급에 실패했습니다」 · 애플 포럼 671800·756119 같은 사례). 묶은 앱에 권한 파일을 임시 서명(-)으로 붙여 둔다 —
+      #   클라우드 서명이 이 권한을 읽어 배포 서명에 옮긴다. 안쪽 묶음(Frameworks)을 먼저 서명해야 바깥 앱을 서명할 수 있다.
+      - name: 권한 붙이기
+        run: |
+          APP="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          if [ -d "$APP/Frameworks" ]; then find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print -exec codesign --force --sign - --timestamp=none {} \; ; fi
+          codesign --force --sign - --timestamp=none --entitlements apps/${{ matrix.app }}/ios/App/App/App.entitlements "$APP"
+          codesign -d --entitlements - "$APP" 2>&1 | tee "$RUNNER_TEMP/ent-archive.txt"
+          grep -q aps-environment "$RUNNER_TEMP/ent-archive.txt" && grep -q com.apple.developer.applesignin "$RUNNER_TEMP/ent-archive.txt"
+      # 올리기 전에 같은 묶음을 스토어 서명으로 한 번 내보내 권한이 실제로 남았는지 잰다 — 빠졌으면 여기서 멈추고 올리지 않는다
+      - name: 권한 검사(스토어 서명본)
+        run: |
+          cat > "$RUNNER_TEMP/check.plist" <<PL
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>destination</key><string>export</string>
+          <key>teamID</key><string>8G66DP2U52</string><key>signingStyle</key><string>automatic</string><key>manageAppVersionAndBuildNumber</key><false/></dict></plist>
+          PL
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/check.plist" -exportPath "$RUNNER_TEMP/ipa" \
+            -allowProvisioningUpdates -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8 \
+            -authenticationKeyID ${{ secrets.ASC_KEY_ID }} -authenticationKeyIssuerID ${{ secrets.ASC_ISSUER_ID }}
+          cd "$RUNNER_TEMP/ipa" && unzip -q -o ./*.ipa
+          codesign -d --entitlements - Payload/App.app 2>&1 | tee ent-store.txt
+          grep -q '<key>aps-environment</key>' ent-store.txt || grep -q '\[Key\] aps-environment' ent-store.txt || { echo '★알림 권한(aps-environment)이 빠졌다 — 올리지 않는다'; exit 1; }
+          grep -q 'com.apple.developer.applesignin' ent-store.txt || { echo '★애플 로그인 권한이 빠졌다 — 올리지 않는다'; exit 1; }
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/App.app/Info.plist | grep -qx '${{ inputs.version }}' || { echo '★앱 판이 ${{ inputs.version }} 이 아니다'; exit 1; }
+          for k in $(grep -o '<key>NS[A-Za-z]*UsageDescription</key>' "$GITHUB_WORKSPACE/apps/${{ matrix.app }}/ios/App/App/Info.plist" | sed 's/<[^>]*key>//g'); do /usr/libexec/PlistBuddy -c "Print :$k" Payload/App.app/Info.plist >/dev/null || { echo "★권한 안내 글($k)이 빠졌다 — 올리지 않는다"; exit 1; }; echo "권한 안내 글 $k 있음"; done
       - name: App Store Connect 로 올리기
         run: |
           cat > "$RUNNER_TEMP/export.plist" <<PL
