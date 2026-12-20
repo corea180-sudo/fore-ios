@@ -98,6 +98,21 @@ function patchIos(d, a) {
          .replace(/(\t\t\t\t2FAD9763203C412B000D30F8 \/\* config\.xml in Resources \*\/,\n)/, `$1\t\t\t\t${B} /* GoogleService-Info.plist in Resources */,\n`);
     if ((p.match(/GoogleService-Info\.plist/g) || []).length !== 6) throw new Error('GoogleService-Info.plist 를 프로젝트에 넣지 못했다 — config.xml 줄 모양이 바뀌었다');
   }
+  /* ★2026-12-21 시리 앱 단축어 — res/<앱>-intents.swift 가 있는 앱만 App/AppIntents.swift 로 넣고 프로젝트에 붙인다.
+     문구가 한국어라 개발 언어도 ko 로 둔다(시리가 한국어 문구를 앱 기본 문구로 읽는다). AppDelegate.swift 줄을 본떠 넣는다. */
+  const INT = path.join(__dirname, 'res', a.key + '-intents.swift');
+  if (fs.existsSync(INT)) {
+    fs.copyFileSync(INT, path.join(app, 'App', 'AppIntents.swift'));
+    if (!p.includes('AppIntents.swift')) {
+      const B = 'F0E1D2C3B4A5968778695A11', R = 'F0E1D2C3B4A5968778695A12';
+      p = p.replace(/(\t\t504EC3081FED79650016851F \/\* AppDelegate\.swift in Sources \*\/ = \{[^\n]*\n)/, `$1\t\t${B} /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${R} /* AppIntents.swift */; };\n`)
+           .replace(/(\t\t504EC3071FED79650016851F \/\* AppDelegate\.swift \*\/ = \{[^\n]*\n)/, `$1\t\t${R} /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };\n`)
+           .replace(/(\t\t\t\t504EC3071FED79650016851F \/\* AppDelegate\.swift \*\/,\n)/, `$1\t\t\t\t${R} /* AppIntents.swift */,\n`)
+           .replace(/(\t\t\t\t504EC3081FED79650016851F \/\* AppDelegate\.swift in Sources \*\/,\n)/, `$1\t\t\t\t${B} /* AppIntents.swift in Sources */,\n`);
+      if ((p.match(/AppIntents\.swift/g) || []).length !== 6) throw new Error('AppIntents.swift 를 프로젝트에 넣지 못했다 — AppDelegate.swift 줄 모양이 바뀌었다');
+    }
+    p = p.replace(/developmentRegion = en;/, 'developmentRegion = ko;').replace(/knownRegions = \(\n(\t+)en,\n/, (m, t) => m.includes('ko,') ? m : `knownRegions = (\n${t}ko,\n${t}en,\n`);
+  }
   fs.writeFileSync(pbx, p);
   fs.copyFileSync(path.join(__dirname, 'res', a.key + '-gsi.plist'), path.join(app, 'App', 'GoogleService-Info.plist'));
   fs.writeFileSync(path.join(app, 'App/App.entitlements'), `<?xml version="1.0" encoding="UTF-8"?>
